@@ -1,0 +1,29 @@
+# Build outputs & packages
+build/
+dist/
+*.dll
+*.exe
+*.obj
+*.pdb
+*.zip
+
+# Toolchain & test scratch directories
+.cache/
+.devtools/
+scratch/
+s/
+runtime/
+local-tests/
+final-tests-*/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+
+# Never commit host binaries or license files
+sai2.exe*
+*.slc
+*.lic
