@@ -96,5 +96,5 @@ if ($Action -eq 'install') {
         Say '这个 SAI2 文件夹里没有装参考图板。'
     }
     Remove-Item -LiteralPath $legacy, (Join-Path $dir 'refboard-install.json') -Force -ErrorAction SilentlyContinue
-    Say '作品旁边的 .refs 参考图文件保留不动，重新安装后还能用。'
+    Say '已保存的参考图资料库（及旧版 .refs 文件）保留不动，重新安装后还能用。'
 }

@@ -9,7 +9,7 @@
 sai2.exe 本来就导入 userenv.dll，Windows 先找程序目录，于是加载插件；插件把这个系统 DLL 的全部
 函数转给 System32 里的原件。sai2.exe 不做任何修改，卸载就是删除这个文件。
 0.4.7 及更早的版本改过 sai2.exe（导入 refboard.dll）：安装时先用它的备份还原，再换成新方式。
-参考图文件（*.refs）不会被删除。
+已保存的参考图资料库（及旧版 *.refs 文件）不会被删除。
 """
 import argparse
 import ctypes
@@ -188,7 +188,7 @@ def uninstall(sai_dir):
     for f in (sai_dir / LEGACY_DLL, sai_dir / RECORD):
         if f.exists():
             f.unlink()
-    print('已卸载。作品旁边的 .refs 参考图文件保留不动。')
+    print('已卸载。已保存的参考图资料库（及旧版 .refs 文件）保留不动。')
 
 
 def status(sai_dir):
