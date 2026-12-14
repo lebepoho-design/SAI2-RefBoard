@@ -44,6 +44,7 @@ std::wstring doc_path(uintptr_t doc) { host_read_seen(); return host_paths.empty
 bool doc_size(uintptr_t, int* w, int* h) { *w = host_w; *h = host_h; return true; }
 bool safe_read(uintptr_t, void*, size_t) { return false; }
 void* inline_hook(uintptr_t, const unsigned char*, size_t, void*) { return nullptr; }
+void* inline_hook_at(void*, const unsigned char*, size_t, void*) { return nullptr; }
 }
 static int memory_failures = 0;
 static std::function<void()> test_during_decode;

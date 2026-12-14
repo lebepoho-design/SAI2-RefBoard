@@ -35,10 +35,17 @@ namespace {
 
 const wchar_t* PROP = L"refboard.proc";
 constexpr UINT_PTR PICK_CURSOR_TIMER = 0x52425043;
+constexpr UINT_PTR MENU_HOVER_TIMER = 0x52424d48;
 constexpr DWORD PICK_CURSOR_MS = 180;
+constexpr DWORD MENU_HOVER_MS = 180;
 thread_local HWND pick_cursor_window;
 thread_local POINT pick_cursor_point;
 thread_local DWORD pick_cursor_at;
+thread_local HWND menu_hover_hwnd;
+thread_local int menu_hover_id;
+thread_local HWND menu_hover_suppressed_hwnd;
+thread_local int menu_hover_suppressed_id;
+thread_local bool ref_menu_open;
 thread_local HWND tracking_leave_hwnd;
 std::atomic<int> sim_keys{0};
 std::atomic<bool> sim_pointer_on{false};
@@ -332,7 +339,41 @@ void set_hover(Board& b, const sai::View& v, int id) {
     if (!IsRectEmpty(&dirty)) b.redraw(dirty);
 }
 
+void cancel_menu_hover(HWND h = nullptr, bool clear_suppress = false) {
+    if (menu_hover_hwnd && (!h || menu_hover_hwnd == h)) {
+        KillTimer(menu_hover_hwnd, MENU_HOVER_TIMER);
+        menu_hover_hwnd = nullptr;
+        menu_hover_id = 0;
+    }
+    if (clear_suppress && menu_hover_suppressed_hwnd && (!h || menu_hover_suppressed_hwnd == h)) {
+        menu_hover_suppressed_hwnd = nullptr;
+        menu_hover_suppressed_id = 0;
+    }
+}
+
+bool menu_hover_input_idle() {
+    return !ref_menu_open && drag.mode == Mode::none && !sai_owns_input() &&
+           GetKeyState(VK_LBUTTON) >= 0 && GetKeyState(VK_RBUTTON) >= 0 && GetKeyState(VK_MBUTTON) >= 0 &&
+           GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0 &&
+           GetKeyState(VK_SPACE) >= 0;
+}
+
+bool pointer_over_menu_button(HWND h, int id) {
+    const POINT sp = pointer_pos();
+    if (WindowFromPoint(sp) != h) return false;
+    POINT cp = sp;
+    ScreenToClient(h, &cp);
+    std::lock_guard<std::recursive_mutex> g(boards_lock);
+    sai::View v;
+    double dx, dy;
+    Board* b = locate(h, cp.x, cp.y, &v, &dx, &dy);
+    if (!b || b->crop_id) return false;
+    RefImage* btn_ref = button_at(*b, v, cp);
+    return btn_ref && btn_ref->id == id;
+}
+
 void clear_hover(HWND h) {
+    cancel_menu_hover(h, true);
     std::lock_guard<std::recursive_mutex> g(boards_lock);
     if (Board* b = board_for(h); b && b->hover_id) {
         sai::View v;
@@ -349,11 +390,15 @@ void update_hover(HWND h, int cx, int cy) {
     sai::View v;
     double dx, dy;
     Board* b = locate(h, cx, cy, &v, &dx, &dy);
-    if (!b || b->crop_id || sai::edit_mode()) return;
+    if (!b || b->crop_id || sai::edit_mode()) {
+        cancel_menu_hover(h, true);
+        return;
+    }
     const HWND root = GetAncestor(h, GA_ROOT);
     const HWND active = GetActiveWindow();
     if (!active) {
         if (IsWindowVisible(root)) {
+            cancel_menu_hover(h, true);
             set_hover(*b, v, 0);
             return;
         }
@@ -362,6 +407,7 @@ void update_hover(HWND h, int cx, int cy) {
             return GetAncestor(pair.first, GA_ROOT) == active;
         });
         if (active_has_board || b->floating) {
+            cancel_menu_hover(h, true);
             set_hover(*b, v, 0);
             return;
         }
@@ -373,13 +419,27 @@ void update_hover(HWND h, int cx, int cy) {
             else other->hover_id = 0;
         }
     }
-    RefImage* r = button_at(*b, v, {cx, cy});
-    if (!r) r = b->hit(v, cx, cy);
+    RefImage* btn_ref = button_at(*b, v, {cx, cy});
+    RefImage* r = btn_ref ? btn_ref : b->hit(v, cx, cy);
     if (RefImage* was = r ? nullptr : b->find(b->hover_id); was && b->shows(*was)) {
         const RECT near_it = b->outline_bounds(*was, v);
         if (PtInRect(&near_it, POINT{cx, cy})) r = was;
     }
     set_hover(*b, v, r ? r->id : 0);
+    // Keep hover-triggered opening on active, visible windows while pointer rests on the "..." button.
+    const bool can_arm = btn_ref && menu_hover_input_idle() && active == root && IsWindowVisible(root);
+    if (!can_arm) {
+        cancel_menu_hover(h, btn_ref == nullptr);
+        return;
+    }
+    if (menu_hover_suppressed_hwnd == h && menu_hover_suppressed_id == btn_ref->id) return;
+    if (menu_hover_hwnd != h || menu_hover_id != btn_ref->id) {
+        cancel_menu_hover();
+        if (SetTimer(h, MENU_HOVER_TIMER, MENU_HOVER_MS, nullptr)) {
+            menu_hover_hwnd = h;
+            menu_hover_id = btn_ref->id;
+        }
+    }
 }
 
 void finish_crop(Board& b, const sai::View& v, bool apply) {
@@ -807,6 +867,7 @@ LRESULT CALLBACK canvas_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK:
+        cancel_menu_hover(h);
         if (mouse_down(h, wp, GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) { apply_cursor(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0; }
         break;
     case WM_MOUSEMOVE:
@@ -841,6 +902,7 @@ LRESULT CALLBACK canvas_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (mouse_up(h, wp, GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) return 0;
         break;
     case WM_POINTERDOWN: {
+        cancel_menu_hover(h);
         mouse_click = {}; mouse_press = {};
         // Only the tip / left button grabs refs; the pen's side button (often right click, i.e.
         // the eyedropper) and other buttons stay SAI's.
@@ -880,12 +942,21 @@ LRESULT CALLBACK canvas_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         apply_cursor(h, p.x, p.y, true);
         return 0;
     }
-    case WM_RB_MENU:
+    case WM_RB_MENU: {
+        cancel_menu_hover(h);
+        if (ref_menu_open) return 0;
 #ifdef REFBOARD_PROBE
         down_log[6]++;
 #endif
-        show_ref_menu(h, int(wp));
+        const int id = int(wp);
+        ref_menu_open = true;
+        menu_hover_suppressed_hwnd = h;
+        menu_hover_suppressed_id = id;
+        show_ref_menu(h, id);
+        ref_menu_open = false;
+        if (!pointer_over_menu_button(h, id)) cancel_menu_hover(h, true);
         return 0;
+    }
     case WM_PAINT: {
         // Refs missing from what this paint put on the window (see Board::repair).
         HRGN updated = CreateRectRgn(0, 0, 0, 0);
@@ -910,8 +981,10 @@ LRESULT CALLBACK canvas_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_RB_NOTICE: {
         std::unique_ptr<std::wstring> file(reinterpret_cast<std::wstring*>(lp));
 #ifndef REFBOARD_PROBE
-        const std::wstring text = wp == 2
+        const std::wstring text = wp == NOTICE_DEFERRED_MOVE
             ? L"上次安排的参考图资料库搬迁暂未开始：\n" + *file + L"\n\n原因：启动时检测到后台还有另一个 SAI2 进程未完全退出。\n请保存画稿并完全关闭所有 SAI2 窗口后再重新打开。"
+            : wp == NOTICE_IMAGE_FAILED
+            ? *file
             : wp == NOTICE_RECOVERY
             ? L"参考资料尚未保存成功，恢复副本位置：\n" + *file + L"\n\n请在参考图右上角“⋯ → 参考图备份与找回 → 按作品查看历史并找回参考图”中找回。原资料保留。"
             : L"参考资料无法完整载入，原数据保留：\n" + *file + L"\n\n请在参考图右上角“⋯ → 参考图备份与找回”中查看保存位置或找回历史参考图。";
@@ -925,6 +998,21 @@ LRESULT CALLBACK canvas_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
 #endif
     case WM_TIMER:
+        if (wp == MENU_HOVER_TIMER) {
+            KillTimer(h, wp);
+            if (menu_hover_hwnd != h || !menu_hover_id) return 0;
+            const int id = menu_hover_id;
+            menu_hover_hwnd = nullptr;
+            menu_hover_id = 0;
+            const HWND root = GetAncestor(h, GA_ROOT);
+            if (menu_hover_input_idle() && GetActiveWindow() == root && IsWindowVisible(root) &&
+                pointer_over_menu_button(h, id)) {
+                menu_hover_suppressed_hwnd = h;
+                menu_hover_suppressed_id = id;
+                PostMessageW(h, WM_RB_MENU, WPARAM(id), 0);
+            }
+            return 0;
+        }
         if (wp == PICK_CURSOR_TIMER) {
             KillTimer(h, wp);
             if (pick_cursor_window == h) {
@@ -942,9 +1030,11 @@ LRESULT CALLBACK canvas_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+        cancel_menu_hover(h);
         mouse_click = {}; mouse_press = {};
         break;
     case WM_CANCELMODE:
+        cancel_menu_hover(h);
         if (mouse_click.hwnd == h) mouse_click = {};
         if (mouse_press.hwnd == h) mouse_press = {};
         if (swallow_mouse_up == h) swallow_mouse_up = nullptr;
@@ -966,6 +1056,7 @@ LRESULT CALLBACK canvas_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_DESTROY: {
+        cancel_menu_hover(h, true);
         if (mouse_click.hwnd == h) mouse_click = {};
         if (mouse_press.hwnd == h) mouse_press = {};
         if (swallow_mouse_up == h) swallow_mouse_up = nullptr;
@@ -992,6 +1083,7 @@ LRESULT CALLBACK canvas_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_NCDESTROY: {
+        cancel_menu_hover(h, true);
         if (pick_cursor_window == h) pick_cursor_window = nullptr;
         if (tracking_leave_hwnd == h) tracking_leave_hwnd = nullptr;
         SetWindowLongPtrW(h, GWLP_WNDPROC, LONG_PTR(orig));

@@ -85,7 +85,7 @@ DWORD WINAPI discover(void*) {
             allow_low_integrity_drops(hwnd);
             std::wstring deferred_move;
             if (library::consume_deferred_move_notice(&deferred_move))
-                PostMessageW(hwnd, WM_RB_NOTICE, 2, reinterpret_cast<LPARAM>(new std::wstring(std::move(deferred_move))));
+                PostMessageW(hwnd, WM_RB_NOTICE, NOTICE_DEFERRED_MOVE, reinterpret_cast<LPARAM>(new std::wstring(std::move(deferred_move))));
             InvalidateRect(hwnd, nullptr, FALSE);
         }
     }

@@ -71,6 +71,7 @@ std::wstring doc_path(uintptr_t) { return document_path; }
 bool doc_size(uintptr_t, int* w, int* h) { *w = 1600; *h = 1000; return true; }
 bool safe_read(uintptr_t, void*, size_t) { return false; }
 void* inline_hook(uintptr_t, const unsigned char*, size_t, void*) { return nullptr; }
+void* inline_hook_at(void*, const unsigned char*, size_t, void*) { return nullptr; }
 int edit_mode() { return host_edit_mode; }
 int current_tool() { return host_tool; }
 bool View::operator==(const View& o) const { return memcmp(this, &o, sizeof o) == 0; }
@@ -109,6 +110,8 @@ static bool popup_all_fixed_enabled = false;
 static bool popup_all_free_enabled = false;
 static bool popup_floating_hint = false;
 static bool popup_manage_submenu_ok = false;
+static bool popup_crop_first_ok = false;
+static bool popup_transform_submenu_ok = false;
 
 static const wchar_t* EXPECTED_MANAGE_NAMES[9] = {
     L"打包当前画稿和参考图（换电脑/发人用）",
@@ -127,6 +130,15 @@ static BOOL inspect_popup(HMENU menu, UINT, int, int, HWND, LPTPMPARAMS) {
     popup_unlocked = worker_can_lock_boards();
     popup_fixed_enabled = popup_all_fixed_enabled = popup_all_free_enabled = false;
     popup_floating_hint = popup_manage_submenu_ok = false;
+    popup_crop_first_ok = popup_transform_submenu_ok = false;
+    if (GetMenuItemCount(menu) >= 2) {
+        wchar_t t0[200]{}, t1[200]{};
+        GetMenuStringW(menu, 0, t0, 200, MF_BYPOSITION);
+        GetMenuStringW(menu, 1, t1, 200, MF_BYPOSITION);
+        // CMD_CROP = 6, CMD_CROP_RESET = 7 (refmenu.cpp is included below)
+        popup_crop_first_ok = wcscmp(t0, L"裁剪") == 0 && GetMenuItemID(menu, 0) == 6 &&
+                              wcscmp(t1, L"重置裁剪") == 0 && GetMenuItemID(menu, 1) == 7;
+    }
     for (int i = 0; i < GetMenuItemCount(menu); ++i) {
         wchar_t text[200]{};
         GetMenuStringW(menu, i, text, 200, MF_BYPOSITION);
@@ -136,6 +148,24 @@ static BOOL inspect_popup(HMENU menu, UINT, int, int, HWND, LPTPMPARAMS) {
         if (wcscmp(text, L"全部固定在屏幕") == 0) popup_all_fixed_enabled = enabled;
         if (wcscmp(text, L"全部不固定在屏幕") == 0) popup_all_free_enabled = enabled;
         if (wcscmp(text, L"屏幕固定模式请在主画布视图切换") == 0) popup_floating_hint = !enabled;
+        if (wcscmp(text, L"翻转与旋转") == 0) {
+            HMENU sub = GetSubMenu(menu, i);
+            if (sub && GetMenuItemCount(sub) == 6) {
+                wchar_t a[200]{}, b[200]{}, c[200]{}, d[200]{}, e[200]{};
+                GetMenuStringW(sub, 0, a, 200, MF_BYPOSITION);
+                GetMenuStringW(sub, 1, b, 200, MF_BYPOSITION);
+                GetMenuStringW(sub, 3, c, 200, MF_BYPOSITION);
+                GetMenuStringW(sub, 4, d, 200, MF_BYPOSITION);
+                GetMenuStringW(sub, 5, e, 200, MF_BYPOSITION);
+                popup_transform_submenu_ok =
+                    wcscmp(a, L"水平翻转") == 0 && GetMenuItemID(sub, 0) == 1 &&
+                    wcscmp(b, L"垂直翻转") == 0 && GetMenuItemID(sub, 1) == 2 &&
+                    (GetMenuState(sub, 2, MF_BYPOSITION) & MF_SEPARATOR) != 0 &&
+                    wcscmp(c, L"向左旋转 90°") == 0 && GetMenuItemID(sub, 3) == 3 &&
+                    wcscmp(d, L"向右旋转 90°") == 0 && GetMenuItemID(sub, 4) == 4 &&
+                    wcscmp(e, L"重置旋转") == 0 && GetMenuItemID(sub, 5) == 5;
+            }
+        }
         if (wcscmp(text, L"参考图备份与找回") == 0) {
             HMENU sub = GetSubMenu(menu, i);
             bool ok = sub != nullptr && GetMenuItemCount(sub) == 9;
@@ -616,10 +646,10 @@ int wmain(int argc, wchar_t** argv) {
 
         popup_calls = 0;
         show_ref_menu(main_win, fixed_ref->id);
-        check("refmenu: main view enables pin commands, unlocks boards_lock, and exposes 7-item backup submenu",
+        check("refmenu: main view enables pin commands, unlocks boards_lock, puts crop first, groups flip/rotate, and exposes 9-item backup submenu",
               popup_calls == 1 && popup_unlocked &&
               popup_fixed_enabled && popup_all_fixed_enabled && popup_all_free_enabled &&
-              !popup_floating_hint && popup_manage_submenu_ok);
+              !popup_floating_hint && popup_crop_first_ok && popup_transform_submenu_ok && popup_manage_submenu_ok);
     }
 
     // 7. Board::add() in floating view under default_fixed_size() == true
@@ -674,6 +704,43 @@ int wmain(int argc, wchar_t** argv) {
               clean_surf.rgb(80, 140) == 0x00202020u && clean_surf.rgb(330, 190) == 0x00202020u && clean_surf.rgb(440, 260) == 0x00202020u);
 
         main_b.remove(free2_id);
+    }
+
+    // 8b. Hover-to-open "..." menu arm, cancel, suppression after open, and re-arm after leaving button.
+    {
+        doc->selected = {fixed_ref->id};
+        RECT fbtn{};
+        main_b.button_rect(*fixed_ref, mv, &fbtn);
+        const int bx = (fbtn.left + fbtn.right) / 2, by = (fbtn.top + fbtn.bottom) / 2;
+        const bool prev_vis = simulate_visible_windows;
+        const HWND prev_act = active_root;
+        simulate_visible_windows = true;
+        active_root = main_root;
+        cancel_menu_hover(nullptr, true);
+
+        update_hover(main_win, bx, by);
+        const bool armed_on_btn = menu_hover_hwnd == main_win && menu_hover_id == fixed_ref->id;
+
+        update_hover(main_win, fbtn.left - 12, fbtn.bottom + 12);
+        const bool cancelled_off_btn = menu_hover_hwnd == nullptr && menu_hover_id == 0;
+
+        menu_hover_suppressed_hwnd = main_win;
+        menu_hover_suppressed_id = fixed_ref->id;
+        update_hover(main_win, bx, by);
+        const bool suppressed_same = menu_hover_hwnd == nullptr;
+
+        update_hover(main_win, fbtn.left - 12, fbtn.bottom + 12);
+        const bool suppress_cleared = menu_hover_suppressed_hwnd == nullptr && menu_hover_suppressed_id == 0;
+
+        update_hover(main_win, bx, by);
+        const bool rearmed_after_leave = menu_hover_hwnd == main_win && menu_hover_id == fixed_ref->id;
+
+        cancel_menu_hover(nullptr, true);
+        clear_hover(main_win);
+        simulate_visible_windows = prev_vis;
+        active_root = prev_act;
+        check("menu hover: arms on '...' button, cancels off button, suppresses immediate reopen, and re-arms after leaving",
+              armed_on_btn && cancelled_off_btn && suppressed_same && suppress_cleared && rearmed_after_leave);
     }
 
     // 9. sai_window_at() HWND ordering: numerically smaller floating HWND must not hijack main-window traversal

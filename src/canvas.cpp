@@ -1,6 +1,11 @@
 // Refs follow SAI's canvas commands: canvas size, image size, crop to selection, rotate canvas.
-// SAI runs all of them through one routine (sai::host->run_operation: document, operation). The hook notes the
-// operation, so when the document's size then changes we know where the old canvas went in the new
+// SAI runs all of them through one routine (sai::host->run_operation: document, operation).
+// Instead of hooking run_operation itself (which other plugins such as sai2-toolkit validate byte-for-byte
+// to detect CanvasResize.submit), we decode that verified 51-byte submit stub to obtain its worker
+// pointer and inner modal runner (modal_run), and hook modal_run only when invoked with that worker.
+// That keeps sai2-toolkit's canvas_resize.submit signature intact so "自由调整画布" keeps working,
+// and lets refs follow sai2-toolkit's canvas resize too.
+// When the document's size then changes we know where the old canvas went in the new
 // one. Each ref moves per axis:
 //   - entirely before the canvas (left / above): unchanged, keeps its gap to that edge
 //   - entirely after it (right / below): moves with that edge
@@ -20,7 +25,8 @@
 
 namespace {
 
-const unsigned char PROLOGUE[15] = {0x48, 0x83, 0xec, 0x38, 0x4c, 0x8b, 0xc9, 0xc7, 0x44, 0x24, 0x28, 0, 0, 0, 0};
+const unsigned char MODAL_PROLOGUE[15] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7c, 0x24, 0x18};
 // Operation: +0x04 / +0x08 new width / height, +0x18 type.
 // Type 7 image size (resampled), 8 canvas size with +0x1c / +0x20 = position of the old canvas in
 // the new one, 9 flip / rotate canvas with +0x28 mode (0 / 1 flip, 2 counterclockwise, 3 clockwise),
@@ -37,8 +43,30 @@ struct Pending {
     int rot;
 } pending;
 
-using RunFn = void (*)(void*, const unsigned char*);
-RunFn original;
+using ModalRunFn = uintptr_t (*)(void*, void*, void*, void*, const unsigned char*, uintptr_t);
+ModalRunFn original_modal;
+void* canvas_worker;
+
+bool decode_canvas_submit(uintptr_t submit_addr, const unsigned char* code, size_t len,
+                          uintptr_t* worker_out, uintptr_t* modal_out) {
+    static const unsigned char HEAD[20] = {
+        0x48, 0x83, 0xec, 0x38, 0x4c, 0x8b, 0xc9, 0xc7, 0x44, 0x24,
+        0x28, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0x54, 0x24, 0x20};
+    static const unsigned char TAIL[5] = {0x48, 0x83, 0xc4, 0x38, 0xc3};
+    if (!code || len < 51) return false;
+    if (memcmp(code, HEAD, sizeof HEAD) != 0) return false;
+    if (code[20] != 0x48 || code[21] != 0x8d || code[22] != 0x15) return false;
+    if (code[27] != 0x4c || code[28] != 0x8d || code[29] != 0x05) return false;
+    if (code[34] != 0x48 || code[35] != 0x8d || code[36] != 0x0d) return false;
+    if (code[41] != 0xe8) return false;
+    if (memcmp(code + 46, TAIL, sizeof TAIL) != 0) return false;
+    int32_t worker_disp = 0, modal_disp = 0;
+    memcpy(&worker_disp, code + 37, sizeof worker_disp);
+    memcpy(&modal_disp, code + 42, sizeof modal_disp);
+    *worker_out = submit_addr + 41 + intptr_t(worker_disp);
+    *modal_out = submit_addr + 46 + intptr_t(modal_disp);
+    return true;
+}
 
 int field(const unsigned char* op, size_t off) {
     int v;
@@ -184,15 +212,19 @@ Pending predict(uintptr_t doc, const unsigned char* op) {
     return {};
 }
 
-void hook_run(void* doc, const unsigned char* op) {
+uintptr_t hook_modal_run(void* worker, void* a2, void* a3, void* doc, const unsigned char* op, uintptr_t a6) {
+    if (worker != canvas_worker) return original_modal(worker, a2, a3, doc, op, a6);
     {
         std::lock_guard<std::recursive_mutex> g(boards_lock);
         pending = predict(uintptr_t(doc), op);
     }
-    original(doc, op);  // runs SAI's modal progress loop; views may repaint in between
-    std::lock_guard<std::recursive_mutex> g(boards_lock);
-    if (Board* b = board_for_doc(uintptr_t(doc))) sync_canvas(*b);
-    pending = {};
+    const uintptr_t res = original_modal(worker, a2, a3, doc, op, a6);  // runs SAI's modal progress loop; views may repaint in between
+    {
+        std::lock_guard<std::recursive_mutex> g(boards_lock);
+        if (Board* b = board_for_doc(uintptr_t(doc))) sync_canvas(*b);
+        pending = {};
+    }
+    return res;
 }
 
 }  // namespace
@@ -224,6 +256,16 @@ void sync_canvas(Board& b) {
 }
 
 bool install_canvas_hook() {
-    original = reinterpret_cast<RunFn>(sai::inline_hook(sai::host->run_operation, PROLOGUE, sizeof PROLOGUE, reinterpret_cast<void*>(&hook_run)));
-    return original != nullptr;
+    if (!sai::host || !sai::host->run_operation) return false;
+    const uintptr_t submit_addr = sai::base + sai::host->run_operation;
+    unsigned char code[51]{};
+    uintptr_t worker_addr = 0, modal_addr = 0;
+    if (!sai::safe_read(submit_addr, code, sizeof code) ||
+        !decode_canvas_submit(submit_addr, code, sizeof code, &worker_addr, &modal_addr))
+        return false;
+    canvas_worker = reinterpret_cast<void*>(worker_addr);
+    original_modal = reinterpret_cast<ModalRunFn>(
+        sai::inline_hook_at(reinterpret_cast<void*>(modal_addr), MODAL_PROLOGUE, sizeof MODAL_PROLOGUE,
+                            reinterpret_cast<void*>(&hook_modal_run)));
+    return original_modal != nullptr;
 }

@@ -32,7 +32,7 @@ extern thread_local std::function<void(const std::function<void()>&)> host_reads
 // The user asked to try loading this document's references again now (资料库状态): ends the
 // resource back-off and the hold on a damaged source. The next background pass reads once more.
 void retry_refs_load(Board& b);
-enum { NOTICE_DAMAGED, NOTICE_RECOVERY, NOTICE_WAITING };  // WM_RB_NOTICE's wParam
+enum { NOTICE_DAMAGED, NOTICE_RECOVERY, NOTICE_WAITING, NOTICE_DEFERRED_MOVE, NOTICE_IMAGE_FAILED };  // WM_RB_NOTICE's wParam
 
 // Does a document at this path keep a "<path>.refs"? Only documents SAI2 saves as editable,
 // layered files do (0.5.2). Up to 0.5.1 any path did, so saving or exporting the picture as

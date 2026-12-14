@@ -1,6 +1,6 @@
 # Assemble end-user release package (zero Python dependency, PowerShell one-click installer).
 #   powershell -ExecutionPolicy Bypass -File tools\package_share.ps1
-param([string]$Version = '0.6.0')
+param([string]$Version = '0.6.1')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $name = "SAI2-RefBoard-v$Version-win64"

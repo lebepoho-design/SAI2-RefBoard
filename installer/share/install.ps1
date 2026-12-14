@@ -3,7 +3,7 @@
 #   指定目录：powershell -ExecutionPolicy Bypass -File install.ps1 -Action install -SaiDir "SAI2 所在文件夹"
 param([ValidateSet('install', 'uninstall')][string]$Action = 'install', [string]$SaiDir, [switch]$Quiet)
 $ErrorActionPreference = 'Stop'
-$Version = '0.6.0'
+$Version = '0.6.1'
 $PluginName = 'userenv.dll'            # 插件：sai2.exe 本来就加载这个名字，Windows 先找程序目录
 $LegacyName = 'refboard.dll'     # 0.4.7 及以前：改过 sai2.exe 来加载它
 $BackupName = 'sai2.exe.before-refboard'

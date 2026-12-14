@@ -200,14 +200,14 @@ void run_ref_command(Board& b, int cmd) {
 }
 
 void show_ref_menu(HWND canvas, int id) {
-    HMENU menu = CreatePopupMenu(), alpha = CreatePopupMenu();
+    HMENU menu = CreatePopupMenu(), alpha = CreatePopupMenu(), transform = CreatePopupMenu();
     POINT at{};
     {
         std::lock_guard<std::recursive_mutex> g(boards_lock);
         Board* b = board_for(canvas);
         RefImage* r = b ? b->find(id) : nullptr;
         sai::View v;
-        if (!r || !b->shows(*r) || !b->ref_view(&v)) { DestroyMenu(alpha); DestroyMenu(menu); return; }
+        if (!r || !b->shows(*r) || !b->ref_view(&v)) { DestroyMenu(transform); DestroyMenu(alpha); DestroyMenu(menu); return; }
         if (!b->is_selected(id)) { b->selected = {id}; b->touch({}); b->changed(); }
         RECT btn{};
         b->button_rect(*r, v, &btn);
@@ -217,20 +217,13 @@ void show_ref_menu(HWND canvas, int id) {
         const bool any_free = std::any_of(list.begin(), list.end(), [](RefImage* x) { return !x->locked; });
         const bool any_cropped = std::any_of(list.begin(), list.end(), [](RefImage* x) { return x->cropped(); });
         const UINT edit = any_free ? MF_STRING : MF_STRING | MF_GRAYED;
-        AppendMenuW(menu, edit, CMD_FLIP_H, L"水平翻转");
-        AppendMenuW(menu, edit, CMD_FLIP_V, L"垂直翻转");
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, edit, CMD_ROT_LEFT, L"向左旋转 90°");
-        AppendMenuW(menu, edit, CMD_ROT_RIGHT, L"向右旋转 90°");
-        AppendMenuW(menu, edit, CMD_ROT_RESET, L"重置旋转");
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, list.size() == 1 && any_free ? MF_STRING : MF_STRING | MF_GRAYED, CMD_CROP, L"裁剪");
         AppendMenuW(menu, any_free && any_cropped ? MF_STRING : MF_STRING | MF_GRAYED, CMD_CROP_RESET, L"重置裁剪");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         const wchar_t* names[4] = {L"100%", L"75%", L"50%", L"25%"};
         static const uint8_t VALUE[4] = {255, 191, 128, 64};
         for (int i = 0; i < 4; ++i)
             AppendMenuW(alpha, MF_STRING | (list.size() == 1 && list[0]->opacity == VALUE[i] ? MF_CHECKED : 0), CMD_OPACITY_100 + i, names[i]);
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (!AppendMenuW(menu, MF_POPUP, UINT_PTR(alpha), L"透明度")) { DestroyMenu(alpha); alpha = nullptr; }
         AppendMenuW(menu, MF_STRING | (any_free ? 0 : MF_CHECKED), CMD_LOCK, L"锁定");
         if (b->floating) {
@@ -254,6 +247,13 @@ void show_ref_menu(HWND canvas, int id) {
             if (ready && !board_fixed && !board_free) AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"当前图片：混合固定状态");
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(transform, edit, CMD_FLIP_H, L"水平翻转");
+        AppendMenuW(transform, edit, CMD_FLIP_V, L"垂直翻转");
+        AppendMenuW(transform, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(transform, edit, CMD_ROT_LEFT, L"向左旋转 90°");
+        AppendMenuW(transform, edit, CMD_ROT_RIGHT, L"向右旋转 90°");
+        AppendMenuW(transform, edit, CMD_ROT_RESET, L"重置旋转");
+        if (!AppendMenuW(menu, MF_POPUP, UINT_PTR(transform), L"翻转与旋转")) { DestroyMenu(transform); transform = nullptr; }
         AppendMenuW(menu, MF_STRING, CMD_COPY, L"复制图片到剪贴板");
         AppendMenuW(menu, edit, CMD_RESET_ALL, L"全部重置");
         AppendMenuW(menu, edit, CMD_DELETE, L"删除");

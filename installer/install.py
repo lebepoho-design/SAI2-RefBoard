@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from pe_patch import Image  # noqa: E402
 
-VERSION = '0.6.0'
+VERSION = '0.6.1'
 DEFAULT_DIR = next((Path(p) for p in [os.environ.get('ProgramFiles', '') + r'\PaintTool SAI Ver2', r'C:\PaintTool SAI Ver2', r'D:\PaintTool SAI Ver2'] if p and (Path(p) / 'sai2.exe').is_file()), Path(r'C:\PaintTool SAI Ver2'))
 # Original sai2.exe -> (version, verified on a running copy).
 SUPPORTED = {

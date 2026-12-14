@@ -12,6 +12,7 @@ const Host* host;
 bool doc_size(uintptr_t,int* w,int* h) {*w=1600;*h=1000;return true;}
 bool safe_read(uintptr_t,void*,size_t) {return false;}
 void* inline_hook(uintptr_t,const unsigned char*,size_t,void*) {return nullptr;}
+void* inline_hook_at(void*,const unsigned char*,size_t,void*) {return nullptr;}
 }
 void loaded_ref(RefImage&) {}
 static std::function<void()> during_decode;

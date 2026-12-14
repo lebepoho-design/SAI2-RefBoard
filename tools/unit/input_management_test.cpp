@@ -8,7 +8,8 @@
 namespace sai {uintptr_t base;const Host* host;
 bool doc_size(uintptr_t,int* w,int* h){*w=1600;*h=1000;return true;}
 bool safe_read(uintptr_t,void*,size_t){return false;}
-void* inline_hook(uintptr_t,const unsigned char*,size_t,void*){return nullptr;}}
+void* inline_hook(uintptr_t,const unsigned char*,size_t,void*){return nullptr;}
+void* inline_hook_at(void*,const unsigned char*,size_t,void*){return nullptr;}}
 void loaded_ref(RefImage&){}
 std::unique_ptr<RefImage> decode_image(refcore::SharedBytes bytes,const std::wstring& name,std::string*){auto r=std::make_unique<RefImage>();r->w=10;r->h=10;r->name=name;r->encoded=std::move(bytes);return r;}
 std::unique_ptr<RefImage> decode_image(std::vector<uint8_t> bytes,const std::wstring& name,std::string* err){return decode_image(std::make_shared<const std::vector<uint8_t>>(std::move(bytes)),name,err);}

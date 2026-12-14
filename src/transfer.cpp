@@ -15,6 +15,7 @@
 #include <atomic>
 #include "board.h"
 #include "input.h"
+#include "refsfile.h"
 
 extern HMODULE g_module;
 
@@ -75,16 +76,51 @@ std::unique_ptr<RefImage> from_dib(const std::vector<uint8_t>& dib, std::string*
     return parse_dib(dib, &w, &h, &px) ? image_from_pixels(w, h, px.data(), err) : nullptr;
 }
 
+std::wstring describe_image_error(const std::string& err, int failed_count) {
+    std::wstring reason;
+    if (err.find("memory") != std::string::npos) {
+        reason = L"这张图片占用内存过大（超过当前内存限制）。";
+    } else if (err == "unsupported image size") {
+        reason = L"图片尺寸超出支持范围（宽或高超过 30000 像素）。";
+    } else if (err == "cannot open file" || err == "cannot read file") {
+        reason = L"无法读取图片文件（文件可能被占用、已移动或没有权限）。";
+    } else {
+        reason = L"不支持该图片格式或图片数据已损坏。";
+    }
+    if (failed_count > 1) {
+        reason = L"有 " + std::to_wstring(failed_count) + L" 张参考图未能载入：\n" + reason;
+    } else {
+        reason = L"参考图未能载入：\n" + reason;
+    }
+    return reason;
+}
+
+void report_image_failure(HWND canvas, const std::string& err, int failed_count) {
+    if (!canvas || failed_count <= 0) return;
+    PostMessageW(canvas, WM_RB_NOTICE, NOTICE_IMAGE_FAILED,
+                 reinterpret_cast<LPARAM>(new std::wstring(describe_image_error(err, failed_count))));
+}
+
 // Everything image-like a drag or the clipboard carries, best source first.
-Images images_from(IDataObject* d, bool probe_only, bool* found) {
+Images images_from(IDataObject* d, bool probe_only, bool* found, std::string* last_err = nullptr, int* failed_count = nullptr) {
     Images out;
     std::string err;
     *found = false;
+    if (last_err) last_err->clear();
+    if (failed_count) *failed_count = 0;
+    auto record_fail = [&] {
+        if (last_err && !err.empty()) *last_err = err;
+        if (failed_count) ++(*failed_count);
+    };
     if (auto files = data_files(d); !files.empty()) {
         *found = true;
-        if (!probe_only)
-            for (auto& f : files)
+        if (!probe_only) {
+            for (auto& f : files) {
+                err.clear();
                 if (auto r = load_image(f, &err)) out.push_back(std::move(r));
+                else record_fail();
+            }
+        }
         return out;
     }
     // Virtual files (e.g. images dragged out of a browser or an archive).
@@ -96,8 +132,14 @@ Images images_from(IDataObject* d, bool probe_only, bool* found) {
             *found = true;
             if (probe_only) return out;
             std::vector<uint8_t> bytes;
-            if (get_bytes(d, cf(L"FileContents"), LONG(i), &bytes))
+            err.clear();
+            if (get_bytes(d, cf(L"FileContents"), LONG(i), &bytes)) {
                 if (auto r = decode_image(std::move(bytes), group->fgd[i].cFileName, &err)) out.push_back(std::move(r));
+                else record_fail();
+            } else {
+                err = "cannot read file";
+                record_fail();
+            }
         }
         if (*found) return out;
     }
@@ -110,8 +152,10 @@ Images images_from(IDataObject* d, bool probe_only, bool* found) {
         if (probe_only) return out;
         std::vector<uint8_t> bytes;
         if (!get_bytes(d, fe->cfFormat, -1, &bytes)) continue;
+        err.clear();
         auto r = fe == &png ? decode_image(std::move(bytes), L"pasted.png", &err) : from_dib(bytes, &err);
         if (r) { out.push_back(std::move(r)); return out; }
+        record_fail();
     }
     return out;
 }
@@ -160,11 +204,16 @@ public:
         ++ole_ours;
         inner_->DragLeave();
         bool found;
-        Images items = images_from(d, false, &found);
+        std::string err;
+        int failed_count = 0;
+        Images items = images_from(d, false, &found, &err, &failed_count);
         std::lock_guard<std::recursive_mutex> g(boards_lock);
         double at[2];
         bool outside;
-        if (Board* b = board_at({pt.x, pt.y}, &at[0], &at[1], &outside)) place(*b, std::move(items), at);
+        if (Board* b = board_at({pt.x, pt.y}, &at[0], &at[1], &outside)) {
+            place(*b, std::move(items), at);
+            if (failed_count > 0) report_image_failure(b->hwnd, err, failed_count);
+        }
         *effect = DROPEFFECT_COPY;
         return S_OK;
     }
@@ -229,10 +278,15 @@ bool handle(MSG& m) {
         auto files = hdrop_files(drop);
         if (!b || !outside || files.empty()) return false;
         Images items;
-        std::string err;
-        for (auto& f : files)
+        std::string err, last_err;
+        int failed_count = 0;
+        for (auto& f : files) {
+            err.clear();
             if (auto r = load_image(f, &err)) items.push_back(std::move(r));
+            else { last_err = err; ++failed_count; }
+        }
         place(*b, std::move(items), at);
+        if (failed_count > 0) report_image_failure(b->hwnd, last_err, failed_count);
         DragFinish(drop);
         return true;
     }
@@ -348,7 +402,7 @@ void open_refs_dialog(HWND canvas) {
     std::vector<wchar_t> buf(32768, L'\0');
     OPENFILENAMEW ofn{sizeof ofn};
     ofn.hwndOwner = GetAncestor(canvas, GA_ROOT);
-    ofn.lpstrFilter = L"图片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff)\0*.png;*.jpg;*.jpeg;*.jfif;*.bmp;*.gif;*.tif;*.tiff\0所有文件\0*.*\0";
+    ofn.lpstrFilter = L"图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff)\0*.png;*.jpg;*.jpeg;*.jpe;*.jfif;*.webp;*.bmp;*.gif;*.tif;*.tiff\0所有文件\0*.*\0";
     ofn.lpstrFile = buf.data();
     ofn.nMaxFile = DWORD(buf.size());
     ofn.lpstrTitle = L"添加参考图";
@@ -360,9 +414,13 @@ void open_refs_dialog(HWND canvas) {
     for (const wchar_t* p = buf.data() + first.size() + 1; *p; p += wcslen(p) + 1) files.push_back(first + L"\\" + p);
     if (files.empty()) files.push_back(first);
     Images items;
-    std::string err;
-    for (auto& f : files)
+    std::string err, last_err;
+    int failed_count = 0;
+    for (auto& f : files) {
+        err.clear();
         if (auto r = load_image(f, &err)) items.push_back(std::move(r));
+        else { last_err = err; ++failed_count; }
+    }
     std::lock_guard<std::recursive_mutex> g(boards_lock);
     Board* b = board_for(canvas);
     if (!b) return;
@@ -371,4 +429,5 @@ void open_refs_dialog(HWND canvas) {
     bool outside;
     const bool at_pointer = board_at(p, &at[0], &at[1], &outside) == b && outside;
     place(*b, std::move(items), at_pointer ? at : nullptr);
+    if (failed_count > 0) report_image_failure(b->hwnd, last_err, failed_count);
 }
