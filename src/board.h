@@ -435,7 +435,8 @@ std::unique_ptr<RefImage> decode_image(std::vector<uint8_t> bytes, const std::ws
 std::unique_ptr<RefImage> load_image(const std::wstring& path, std::string* error);
 // Packed DIB (CF_DIB / CF_DIBV5) -> top-down ARGB pixels. False if it is not one we can read.
 bool parse_dib(const std::vector<uint8_t>& dib, int* w, int* h, std::vector<uint32_t>* px);
-// Raw pixels (e.g. a clipboard DIB) -> ref with PNG-encoded bytes.
+// Raw pixels (e.g. a clipboard DIB) -> PNG bytes, or a ref with PNG-encoded bytes.
+bool encode_png_bytes(int w, int h, const uint32_t* argb_top_down, std::vector<uint8_t>* out, std::string* error);
 std::unique_ptr<RefImage> image_from_pixels(int w, int h, const uint32_t* argb_top_down, std::string* error);
 // Full-size ARGB pixels of a ref, from memory or decoded again. Top-down, w * h.
 bool ref_pixels(const RefImage& r, std::vector<uint32_t>* argb);

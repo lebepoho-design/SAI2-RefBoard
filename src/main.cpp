@@ -191,6 +191,7 @@ void* patch_iat(const char* dll, const char* name, void* hook) {
     auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     for (auto* d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; ++d) {
         if (_stricmp(reinterpret_cast<char*>(base + d->Name), dll)) continue;
+        if (!d->OriginalFirstThunk || !d->FirstThunk) continue;
         auto* names = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + d->OriginalFirstThunk);
         auto* slots = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + d->FirstThunk);
         for (; names->u1.AddressOfData; ++names, ++slots) {

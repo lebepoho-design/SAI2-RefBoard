@@ -14,6 +14,7 @@
 #include <string.h>
 #include <atomic>
 #include "board.h"
+#include "dropfix.h"
 #include "input.h"
 #include "refsfile.h"
 
@@ -184,8 +185,9 @@ public:
         bool found;
         images_from(d, true, &found);
         candidate_ = found;
+        offered_ = effect ? *effect : DROPEFFECT_COPY;
         ++ole_enter;
-        const DWORD offered = *effect;
+        const DWORD offered = offered_;
         const HRESULT hr = inner_->DragEnter(d, keys, pt, effect);
         if (ours(pt)) *effect = offered & DROPEFFECT_COPY ? DROPEFFECT_COPY : offered & DROPEFFECT_LINK;
         return hr;
@@ -200,7 +202,7 @@ public:
     HRESULT STDMETHODCALLTYPE DragLeave() override { return inner_->DragLeave(); }
     HRESULT STDMETHODCALLTYPE Drop(IDataObject* d, DWORD keys, POINTL pt, DWORD* effect) override {
         ++ole_drop;
-        if (!ours(pt)) return inner_->Drop(d, keys, pt, effect);
+        if (!ours(pt)) return dropfix::forward_sai_drop(inner_, d, keys, pt, effect, offered_);
         ++ole_ours;
         inner_->DragLeave();
         bool found;
@@ -229,12 +231,16 @@ private:
     IDropTarget* inner_;
     LONG refs_ = 1;
     bool candidate_ = false;
+    DWORD offered_ = DROPEFFECT_COPY;
 };
 
 using RegisterDragDropFn = HRESULT(WINAPI*)(HWND, IDropTarget*);
+using DragAcceptFilesFn = void(WINAPI*)(HWND, BOOL);
 RegisterDragDropFn real_register;
+DragAcceptFilesFn real_drag_accept;
 
 HRESULT WINAPI hook_register(HWND hwnd, IDropTarget* target) {
+    if (hwnd) install_key_hook(GetWindowThreadProcessId(hwnd, nullptr));
     if (!target) return real_register(hwnd, target);
     ++ole_registered;
     auto* proxy = new DropProxy(target);
@@ -243,7 +249,19 @@ HRESULT WINAPI hook_register(HWND hwnd, IDropTarget* target) {
     return hr;
 }
 
+void WINAPI hook_drag_accept(HWND hwnd, BOOL accept) {
+    if (real_drag_accept) real_drag_accept(hwnd, accept);
+    else DragAcceptFiles(hwnd, accept);
+    if (accept && hwnd) {
+        install_key_hook(GetWindowThreadProcessId(hwnd, nullptr));
+        ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(hwnd, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
+    }
+}
+
 // ---- keyboard and WM_DROPFILES, seen before SAI dispatches them ---------------------------
+std::mutex msg_hook_lock;
 HHOOK msg_hook;
 DWORD hook_error;
 std::atomic<unsigned> seen_msgs, seen_keys, seen_drops, seen_pointer;
@@ -271,24 +289,39 @@ bool handle(MSG& m) {
         POINT p;
         DragQueryPoint(drop, &p);
         ClientToScreen(m.hwnd, &p);
-        std::lock_guard<std::recursive_mutex> g(boards_lock);
-        double at[2];
-        bool outside;
-        Board* b = board_at(p, &at[0], &at[1], &outside);
-        auto files = hdrop_files(drop);
-        if (!b || !outside || files.empty()) return false;
-        Images items;
-        std::string err, last_err;
-        int failed_count = 0;
-        for (auto& f : files) {
-            err.clear();
-            if (auto r = load_image(f, &err)) items.push_back(std::move(r));
-            else { last_err = err; ++failed_count; }
+        bool to_board = false;
+        double at[2]{};
+        {
+            std::lock_guard<std::recursive_mutex> g(boards_lock);
+            bool outside = false;
+            if (Board* b = board_at(p, &at[0], &at[1], &outside); b && outside) to_board = true;
         }
-        place(*b, std::move(items), at);
-        if (failed_count > 0) report_image_failure(b->hwnd, last_err, failed_count);
-        DragFinish(drop);
-        return true;
+        if (to_board) {
+            auto files = hdrop_files(drop);
+            if (!files.empty()) {
+                Images items;
+                std::string err, last_err;
+                int failed_count = 0;
+                for (auto& f : files) {
+                    err.clear();
+                    if (auto r = load_image(f, &err)) items.push_back(std::move(r));
+                    else { last_err = err; ++failed_count; }
+                }
+                std::lock_guard<std::recursive_mutex> g(boards_lock);
+                bool outside = false;
+                if (Board* b = board_at(p, &at[0], &at[1], &outside); b && outside) {
+                    place(*b, std::move(items), at);
+                    if (failed_count > 0) report_image_failure(b->hwnd, last_err, failed_count);
+                }
+                DragFinish(drop);
+                return true;
+            }
+        }
+        if (HDROP fixed = dropfix::rewrite_hdrop_for_sai(drop)) {
+            DragFinish(drop);
+            m.wParam = reinterpret_cast<WPARAM>(fixed);
+        }
+        return false;
     }
     if (m.message != WM_KEYDOWN) return false;
     // Keys typed into one of SAI's text fields (layer name, brush size ...) are never ours: those
@@ -374,6 +407,7 @@ LRESULT CALLBACK msg_proc(int code, WPARAM wp, LPARAM lp) {
 
 void install_drop_hook(void* (*patch_iat)(const char*, const char*, void*)) {
     real_register = reinterpret_cast<RegisterDragDropFn>(patch_iat("ole32.dll", "RegisterDragDrop", reinterpret_cast<void*>(hook_register)));
+    real_drag_accept = reinterpret_cast<DragAcceptFilesFn>(patch_iat("SHELL32.dll", "DragAcceptFiles", reinterpret_cast<void*>(hook_drag_accept)));
 }
 
 void allow_low_integrity_drops(HWND canvas) {
@@ -387,6 +421,8 @@ void allow_low_integrity_drops(HWND canvas) {
 }
 
 void install_key_hook(DWORD ui_thread) {
+    if (!ui_thread) return;
+    std::lock_guard<std::mutex> g(msg_hook_lock);
     if (!msg_hook) msg_hook = SetWindowsHookExW(WH_GETMESSAGE, msg_proc, g_module, ui_thread);
     if (!msg_hook) hook_error = GetLastError();
 }

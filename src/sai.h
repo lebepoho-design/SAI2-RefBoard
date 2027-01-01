@@ -37,6 +37,10 @@ struct Host {
 };
 extern const Host* host;  // set by build_supported()
 const Host* host_for_text(uint64_t text_fnv);
+// Match a PE32+ executable buffer: exact .text FNV-1a fast path, then multi-site structural
+// code-fingerprint fallback for localized/patched variants of supported 64-bit builds.
+const Host* host_for_pe(const unsigned char* file, size_t bytes);
+const Host* host_for_file(const wchar_t* path);
 // FNV-1a 64 of the .text section of a PE file; false if it has none or cannot be read.
 bool text_hash(const wchar_t* path, uint64_t* out);
 
@@ -49,8 +53,8 @@ void* inline_hook(uintptr_t rva, const unsigned char* prologue, size_t len, void
 // Same for a function at an absolute address (e.g. a system DLL export).
 void* inline_hook_at(void* target, const unsigned char* prologue, size_t len, void* hook);
 
-// True only for an exact build in the table: hashes the .text section of the sai2.exe file on disk
-// (the installer adds a section and an import but never touches .text), and sets `host`.
+// True only for a supported 64-bit build: checks the sai2.exe file on disk via exact .text FNV-1a
+// fast path or multi-site structural code-fingerprint fallback, and sets `host`.
 bool build_supported();
 
 // Snapshot of a canvas view's transform. View object layout:

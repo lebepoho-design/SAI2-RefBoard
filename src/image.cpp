@@ -240,18 +240,20 @@ std::unique_ptr<RefImage> load_image(const std::wstring& path, std::string* erro
     return decode_image(std::move(bytes), PathFindFileNameW(path.c_str()), error);
 }
 
-std::unique_ptr<RefImage> image_from_pixels(int w, int h, const uint32_t* argb, std::string* error) {
+bool encode_png_bytes(int w, int h, const uint32_t* argb, std::vector<uint8_t>* out, std::string* error) {
     try {
-    if (!gdiplus_ready()) { *error = "GDI+ unavailable"; return nullptr; }
-    if(w<=0||h<=0||w>30000||h>30000){*error="unsupported image size";return nullptr;}
+    if (!out || !argb) { if (error) *error = "invalid argument"; return false; }
+    out->clear();
+    if (!gdiplus_ready()) { if (error) *error = "GDI+ unavailable"; return false; }
+    if (w <= 0 || h <= 0 || w > 30000 || h > 30000) { if (error) *error = "unsupported image size"; return false; }
     image_memory::Lease encoding;
-    if(!encoding.resize(uint64_t(w)*h*16+65536)){*error="image memory budget exceeded";return nullptr;}
+    if (!encoding.resize(uint64_t(w) * h * 16 + 65536)) { if (error) *error = "image memory budget exceeded"; return false; }
     // PNG encoder: {557CF406-1A04-11D3-9A73-0000F81EF32E}
     const CLSID png = {0x557cf406, 0x1a04, 0x11d3, {0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e}};
     Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppARGB, reinterpret_cast<BYTE*>(const_cast<uint32_t*>(argb)));
     IStream* stream = nullptr;
-    if (CreateStreamOnHGlobal(nullptr, TRUE, &stream) != S_OK) { *error = "out of memory"; return nullptr; }
-    struct Release{IStream* s;~Release(){s->Release();}} release{stream};
+    if (CreateStreamOnHGlobal(nullptr, TRUE, &stream) != S_OK) { if (error) *error = "out of memory"; return false; }
+    struct Release { IStream* s; ~Release() { s->Release(); } } release{stream};
     std::vector<uint8_t> bytes;
     if (bmp.Save(stream, &png, nullptr) == Gdiplus::Ok) {
         STATSTG st{};
@@ -263,10 +265,16 @@ std::unique_ptr<RefImage> image_from_pixels(int w, int h, const uint32_t* argb, 
         stream->Read(bytes.data(), ULONG(bytes.size()), &got);
         bytes.resize(got);
     }
-    if (bytes.empty()) { *error = "cannot encode PNG"; return nullptr; }
-    encoding.resize(0);
+    if (bytes.empty()) { if (error) *error = "cannot encode PNG"; return false; }
+    *out = std::move(bytes);
+    return true;
+    } catch (const std::bad_alloc&) { if (error) *error = "out of memory"; return false; }
+}
+
+std::unique_ptr<RefImage> image_from_pixels(int w, int h, const uint32_t* argb, std::string* error) {
+    std::vector<uint8_t> bytes;
+    if (!encode_png_bytes(w, h, argb, &bytes, error)) return nullptr;
     return decode_image(std::move(bytes), L"pasted.png", error);
-    }catch(const std::bad_alloc&){*error="out of memory";return nullptr;}
 }
 
 bool ref_pixels(const RefImage& r, std::vector<uint32_t>* out) {

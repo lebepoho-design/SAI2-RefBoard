@@ -43,6 +43,7 @@ const Level& RefImage::source_for(double) { return levels.front(); }
 bool ref_pixels(const RefImage&, std::vector<uint32_t>*) { return false; }
 bool is_image_file(const std::wstring&) { return false; }
 std::unique_ptr<RefImage> load_image(const std::wstring&, std::string*) { return nullptr; }
+bool encode_png_bytes(int, int, const uint32_t*, std::vector<uint8_t>*, std::string*) { return false; }
 std::unique_ptr<RefImage> image_from_pixels(int, int, const uint32_t*, std::string*) { return nullptr; }
 std::unique_ptr<RefImage> decode_image(refcore::SharedBytes bytes, const std::wstring& name, std::string*) {
     auto r = std::make_unique<RefImage>();
